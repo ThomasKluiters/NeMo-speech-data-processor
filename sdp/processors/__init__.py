@@ -52,6 +52,7 @@ from sdp.processors.datasets.mcv.create_initial_manifest import CreateInitialMan
 from sdp.processors.datasets.mediaspeech.create_initial_manifest import (
     CreateInitialManifestMediaSpeech,
 )
+from sdp.processors.datasets.openspeech.create_initial_manifest import CreateInitialManifestOpenSpeech
 from sdp.processors.datasets.mls.create_initial_manifest import CreateInitialManifestMLS
 from sdp.processors.datasets.mls.restore_pc import RestorePCForMLS
 from sdp.processors.datasets.mtedx.create_initial_manifest import (

@@ -1,0 +1,210 @@
+documentation: |
+  Open-Speech Language-Aware Pipeline
+  ==================================
+
+  Overview
+  --------
+
+  This configuration drives the **Open-Speech processing pipeline** – a 
+  language-aware workflow that processes speech data with automatic language
+  detection and transcription capabilities.
+
+  The pipeline includes:
+  * Audio conversion and preprocessing
+  * Language identification using Whisper
+  * Segmentation and transcription
+  * Proper folder organization by language
+
+  .. note::
+
+    **Per-language runs.** The pipeline is executed **once per language**:
+    set ``source_lang`` / ``source_lang_full`` – audio & transcript language.
+
+  .. note::
+
+    **GPU required.** All Whisper stages expect at least one CUDA-capable GPU.
+    Multi-GPU nodes are auto-detected when ``num_devices: -1`` (default) is used.
+
+  Quick start
+  -----------
+
+  1.  **Hardware** – Linux box with NVIDIA GPU(s) and ≥ 16 GB VRAM.
+
+  2.  **Install** *NeMo-speech-data-processor* and required extras:
+
+      ``FasterWhisperInference``::
+
+          pip install pytorch-lightning \
+                      "nvidia-cublas-cu12" \
+                      "nvidia-cudnn-cu12==9.*" \
+                      faster_whisper
+
+  3.  **Run the pipeline**:
+
+      .. code-block:: bash
+
+          python ${SDP_DIR}/main.py \
+              --config-path /path/to/config \
+              --config-name config.yaml \
+              workspace_dir=/path/to/workspace \
+              params.source_lang=en
+
+# Required parameters
+workspace_dir: ???
+final_manifest: ${workspace_dir}/${params.source_lang}/manifest_final.json
+
+# Language configuration
+params:
+  source_lang: nl
+  source_lang_full: Dutch
+  min_audio_lid_probability: 0.7
+  min_audio_duration: 0.1
+  max_audio_duration: 40.0
+
+processors_to_run: all
+
+processors:
+  # Step 0: Create initial manifest
+  - _target_: sdp.processors.CreateInitialManifestOpenSpeech
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_00.json
+
+  # Step 1: Convert audio to standard format
+  - _target_: sdp.processors.FfmpegConvert
+    input_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_00.json
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_01.json
+    input_file_key: 'video_filepath'
+    output_file_key: 'audio_filepath'
+    id_key: id
+    converted_audio_dir: ${workspace_dir}/${params.source_lang}/converted_audio/
+    target_samplerate: 16000
+    target_nchannels: 1
+    output_format: "wav"
+
+  # Step 2: Get audio duration
+  - _target_: sdp.processors.GetAudioDuration
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_02.json
+    audio_filepath_key: 'audio_filepath'
+    duration_key: 'duration'
+
+  # Step 3: Language detection pass
+  - _target_: sdp.processors.FasterWhisperInference
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_03.json
+    model_size_or_path: 'large-v3'
+    num_devices: -1
+    output_dir: ${workspace_dir}/${params.source_lang}/step_03
+    language_detection_only: True
+    inference:
+        language_detection_segments: 7
+        chunk_length: 30
+    save_timestamps_separately: False
+    skip_corrupted_audios: True
+
+  # Step 4: Filter by language detection probability
+  - _target_: sdp.processors.LambdaExpression
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_04.json
+    new_field: 'lid_verified'
+    expression: (entry.language == "${params.source_lang}") & (entry.language_probability >= ${params.min_audio_lid_probability})
+    filter: True
+
+  # Step 5: Clean up temporary LID fields
+  - _target_: sdp.processors.DropSpecifiedFields
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_05.json
+    fields_to_drop:
+      - language
+      - language_probability
+      - lid_verified
+
+  # Step 6: First transcription pass for segmentation
+  - _target_: sdp.processors.FasterWhisperInference
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_06.json
+    model_size_or_path: 'large-v3'
+    num_devices: -1
+    output_dir: ${workspace_dir}/${params.source_lang}/step_06
+    inference:
+        language: ${params.source_lang}
+    save_timestamps_separately: False
+    skip_corrupted_audios: True
+    initial_prompt_key: description
+
+  # Step 7: Drop duration field before segmentation
+  - _target_: sdp.processors.DropSpecifiedFields
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_07.json
+    fields_to_drop:
+      - duration
+
+  # Step 8: Convert segments list to individual entries
+  - _target_: sdp.processors.ListToEntries
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_08.json
+    field_with_list: 'segments'
+
+  # Step 9: Keep only relevant fields after segmentation
+  - _target_: sdp.processors.KeepOnlySpecifiedFields
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_09.json
+    fields_to_keep:
+      - audio_filepath
+      - id
+      - start
+      - end
+      - text
+      - language
+      - license
+
+  # Step 10: Calculate segment duration
+  - _target_: sdp.processors.LambdaExpression
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_10.json
+    new_field: 'duration'
+    expression: entry.end - entry.start
+
+  # Step 11: Filter by duration thresholds
+  - _target_: sdp.processors.DropHighLowDuration
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_11.json
+    high_duration_threshold: ${params.max_audio_duration}
+    low_duration_threshold: ${params.min_audio_duration}
+
+  # Step 12: Rename fields for consistency
+  - _target_: sdp.processors.RenameFields
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_12.json
+    rename_fields:
+      start: offset
+      id: segment_id
+      language: source_lang
+
+  # Step 13: Keep only needed fields for final transcription
+  - _target_: sdp.processors.KeepOnlySpecifiedFields
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_13.json
+    fields_to_keep:
+      - source_lang
+      - audio_filepath
+      - segment_id
+      - offset
+      - duration
+
+  # Step 14: Final transcription pass with offset slicing
+  - _target_: sdp.processors.FasterWhisperInference
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_14.json
+    model_size_or_path: 'large-v3'
+    num_devices: -1
+    output_dir: ${workspace_dir}/${params.source_lang}/step_14
+    inference:
+        language: ${params.source_lang}
+    save_timestamps_separately: False
+    skip_corrupted_audios: True
+    slice_by_offset: True
+    initial_prompt_key: description
+
+  # Step 15: Keep final fields
+  - _target_: sdp.processors.KeepOnlySpecifiedFields
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_15.json
+    fields_to_keep:
+      - source_lang
+      - audio_filepath
+      - segment_id
+      - offset
+      - duration
+      - pred_text
+
+  # Step 16: Rename prediction to text
+  - _target_: sdp.processors.RenameFields
+    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_final.json
+    rename_fields:
+      pred_text: text

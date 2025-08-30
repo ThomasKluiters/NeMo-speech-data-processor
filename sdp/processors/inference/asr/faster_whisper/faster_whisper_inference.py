@@ -220,6 +220,7 @@ class FasterWhisperInference(BaseProcessor):
                  language_detection_only: bool = False,
                  in_memory_chunksize: int = 100000,
                  audio_filepath_field: str = 'audio_filepath',
+                 initial_prompt_key: str = None
                  ):
         
         super().__init__(input_manifest_file = input_manifest_file,
@@ -262,6 +263,7 @@ class FasterWhisperInference(BaseProcessor):
         self.audio_filepath_field = audio_filepath_field
         self.language_detection_only = language_detection_only
         self.in_memory_chunksize = in_memory_chunksize
+        self.initial_prompt_key = initial_prompt_key
 
     @staticmethod 
     def setup_devices(device: str = "auto", num_devices: int = -1):
@@ -414,7 +416,6 @@ class FasterWhisperInference(BaseProcessor):
         with open(output_manifest_file, 'w', encoding='utf8') as fout:
             for entry in tqdm(self._get_entries_for_device(device_id), desc = f"Transcribing ({self.config.model.device.upper()} {device_id})"):
                 audio_filepath = entry[self.audio_filepath_field]
-
                 if self.language_detection_only:
                     try:
                         audio = decode_audio(audio_filepath)
@@ -434,6 +435,8 @@ class FasterWhisperInference(BaseProcessor):
                     
                     result = dict(language = language, language_probability = language_probability)
                 else:
+                    if self.initial_prompt_key is not None:
+                        inference_cfg.initial_prompt = entry[self.initial_prompt_key]
                     try:
                         if self.config.dataset.offset:
                             audio = self._get_audio_segment(audio_filepath, entry['offset'], entry['duration'])
