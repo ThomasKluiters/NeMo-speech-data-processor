@@ -1139,6 +1139,8 @@ class ListToEntries(BaseParallelProcessor):
         
         # Remove the list field from the entry and get the list of items
         items_list = data_entry.pop(self.field_with_list)
+        if len(items_list) == 0:
+            return []
 
         # If items are not dicts, output_field must be specified to store the item
         if not isinstance(items_list[0], dict) and not self.output_field:

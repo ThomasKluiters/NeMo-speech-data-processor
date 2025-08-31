@@ -103,7 +103,8 @@ class InferenceConfig:
     
     max_new_tokens: Optional[int] = None
     chunk_length: Optional[int] = None
-    clip_timestamps: Optional[Any] = "0"
+    clip_timestamps: Optional[Any] = None
+    batch_size: int = 8
     hallucination_silence_threshold: Optional[float] = None
     hotwords: Optional[str] = None
     language_detection_threshold: Optional[float] = 0.5
@@ -402,12 +403,13 @@ class FasterWhisperInference(BaseProcessor):
         and writes predictions to a device-specific output file.
         """
 
-        from faster_whisper import WhisperModel
+        from faster_whisper import WhisperModel, BatchedInferencePipeline
         from faster_whisper.audio import decode_audio
 
         model_cfg = deepcopy(self.config.model)
         model_cfg.device_index = [device_id] if model_cfg.device == "cuda" else [0]
         model = WhisperModel(**asdict(model_cfg))
+        model = BatchedInferencePipeline(model=model)
 
         inference_cfg = OmegaConf.to_container(self.config.inference, resolve=True)
 
@@ -436,7 +438,7 @@ class FasterWhisperInference(BaseProcessor):
                     result = dict(language = language, language_probability = language_probability)
                 else:
                     if self.initial_prompt_key is not None:
-                        inference_cfg.initial_prompt = entry[self.initial_prompt_key]
+                        inference_cfg['initial_prompt'] = entry[self.initial_prompt_key]
                     try:
                         if self.config.dataset.offset:
                             audio = self._get_audio_segment(audio_filepath, entry['offset'], entry['duration'])
@@ -445,10 +447,11 @@ class FasterWhisperInference(BaseProcessor):
                     
                         segments, info = model.transcribe(audio = audio, **inference_cfg)
                     
-                    except Exception:
+                    except Exception as e:
                         if self.config.dataset.skip_corrupted:
                             logger.warning(f"Sample can't be transcribed: {audio_filepath}. Skipping.")
-                            continue
+                            # continue
+                            raise e
                         else:
                             traceback.print_exc()
                             exit(1)

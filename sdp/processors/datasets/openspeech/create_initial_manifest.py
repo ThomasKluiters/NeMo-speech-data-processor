@@ -31,30 +31,25 @@ class Record:
     description: str
     video_filepath: str
 
-
 def _parse_record(record_element: ET.Element, namespaces: dict) -> Optional[Record]:
     """Parses a single <record> XML element into a Record object."""
-    license_url = record_element.find('.//oi:license', namespaces)
-    identifier = record_element.find('.//oi:identifier', namespaces)
-    description = record_element.find('.//oi:description', namespaces)
-
-    if description is not None:
-        description = description.text
-
-    if license_url is not None:
-        license_url = license_url.text
-
-    if identifier is not None:
-        identifier = identifier.text
-    else:
+    header_identifier_el = record_element.find('./oai:header/oai:identifier', namespaces)
+    if header_identifier_el is None or header_identifier_el.text is None:
         return None
+    identifier = header_identifier_el.text.strip()
+
+    license_el = record_element.find('.//oi:license', namespaces)
+    description_el = record_element.find('.//oi:description', namespaces)
+
+    license_url = license_el.text.strip() if (license_el is not None and license_el.text) else None
+    description = description_el.text.strip() if (description_el is not None and description_el.text) else None
 
     quality_preference = ['sd', 'intermediate', 'hd', 'source']
 
     media_elements = record_element.findall('.//oi:medium[@format]', namespaces)
     available_videos = {
-        medium.get('format'): medium.text
-        for medium in media_elements if medium.text
+        m.get('format'): m.text.strip()
+        for m in media_elements if m.text
     }
 
     selected_video_url = None
@@ -62,11 +57,17 @@ def _parse_record(record_element: ET.Element, namespaces: dict) -> Optional[Reco
         if quality in available_videos:
             selected_video_url = available_videos[quality]
             break
+
     if selected_video_url is None:
-        for medium in media_elements:
-            for media_format in ["mp4", "webm", "ogv"]:
-                if media_format in medium.text:
-                    selected_video_url = medium.text
+        for m in media_elements:
+            if not m.text:
+                continue
+            for media_format in ("mp4", "webm", "ogv"):
+                if media_format in m.text:
+                    selected_video_url = m.text.strip()
+                    break
+            if selected_video_url:
+                break
 
     if selected_video_url is not None:
         return Record(
@@ -76,60 +77,6 @@ def _parse_record(record_element: ET.Element, namespaces: dict) -> Optional[Reco
             video_filepath=selected_video_url
         )
     return None
-
-
-def query_records(resumption_token: Optional[str] = None) -> Tuple[
-    Optional[str], List[Record], Optional[int]]:
-    """
-    Queries the Open Beelden OAI-PMH feed for a batch of records.
-
-    Args:
-        resumption_token: An optional token to retrieve the next batch of records.
-
-    Returns:
-        A tuple containing:
-        - The next resumption token (or None if it's the last page).
-        - A list of Record objects for the current batch.
-        - The total number of records in the entire list.
-    """
-    if resumption_token:
-        query_url = f"https://www.openbeelden.nl/feeds/oai/?verb=ListRecords&resumptionToken={resumption_token}"
-    else:
-        query_url = "https://www.openbeelden.nl/feeds/oai/?verb=ListRecords&metadataPrefix=oai_oi"
-
-    try:
-        response = requests.get(query_url)
-        response.raise_for_status()
-    except requests.exceptions.RequestException as e:
-        print(f"An error occurred during the request: {e}")
-        return None, [], None,
-
-    namespaces = {
-        'oai': 'http://www.openarchives.org/OAI/2.0/',
-        'oi': 'http://www.openbeelden.nl/oai/'
-    }
-
-    try:
-        root = ET.fromstring(response.content)
-    except ET.ParseError as e:
-        print(f"Error parsing XML: {e}")
-        return None, [], None
-
-    record_elements = root.findall('.//oai:record', namespaces)
-    records = [_parse_record(el, namespaces) for el in record_elements]
-    valid_records = [rec for rec in records if rec is not None]
-
-    resumption_token_element = root.find('.//oai:resumptionToken', namespaces)
-
-    if resumption_token_element is not None:
-        next_token = resumption_token_element.text
-        total_size_str = resumption_token_element.get('completeListSize')
-
-        total_size = int(total_size_str) if total_size_str and total_size_str.isdigit() else None
-    else:
-        next_token, total_size = None, None
-
-    return next_token, valid_records, total_size
 
 
 def query_all_records():

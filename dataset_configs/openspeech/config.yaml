@@ -61,33 +61,35 @@ params:
   min_audio_duration: 0.1
   max_audio_duration: 40.0
 
-processors_to_run: all
+processors_to_run: "7:"
+use_dask: False
 
 processors:
   # Step 0: Create initial manifest
   - _target_: sdp.processors.CreateInitialManifestOpenSpeech
-    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_00.json
+    output_manifest_file: ${workspace_dir}/manifest_00.json
 
   # Step 1: Convert audio to standard format
   - _target_: sdp.processors.FfmpegConvert
-    input_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_00.json
-    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_01.json
+    input_manifest_file: ${workspace_dir}/manifest_00.json
+    output_manifest_file: ${workspace_dir}/manifest_01.json
     input_file_key: 'video_filepath'
     output_file_key: 'audio_filepath'
     id_key: id
-    converted_audio_dir: ${workspace_dir}/${params.source_lang}/converted_audio/
+    converted_audio_dir: ${workspace_dir}/converted_audio/
     target_samplerate: 16000
     target_nchannels: 1
     output_format: "wav"
 
   # Step 2: Get audio duration
   - _target_: sdp.processors.GetAudioDuration
-    output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_02.json
+    output_manifest_file: ${workspace_dir}/manifest_02.json
     audio_filepath_key: 'audio_filepath'
     duration_key: 'duration'
 
   # Step 3: Language detection pass
   - _target_: sdp.processors.FasterWhisperInference
+    input_manifest_file: ${workspace_dir}/manifest_02.json
     output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_03.json
     model_size_or_path: 'large-v3'
     num_devices: -1
@@ -116,12 +118,14 @@ processors:
 
   # Step 6: First transcription pass for segmentation
   - _target_: sdp.processors.FasterWhisperInference
+    input_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_05.json
     output_manifest_file: ${workspace_dir}/${params.source_lang}/manifest_06.json
     model_size_or_path: 'large-v3'
     num_devices: -1
     output_dir: ${workspace_dir}/${params.source_lang}/step_06
     inference:
         language: ${params.source_lang}
+        batch_size: 16
     save_timestamps_separately: False
     skip_corrupted_audios: True
     initial_prompt_key: description
@@ -148,6 +152,7 @@ processors:
       - text
       - language
       - license
+      - description
 
   # Step 10: Calculate segment duration
   - _target_: sdp.processors.LambdaExpression
@@ -178,6 +183,8 @@ processors:
       - segment_id
       - offset
       - duration
+      - license
+      - description
 
   # Step 14: Final transcription pass with offset slicing
   - _target_: sdp.processors.FasterWhisperInference
@@ -187,6 +194,7 @@ processors:
     output_dir: ${workspace_dir}/${params.source_lang}/step_14
     inference:
         language: ${params.source_lang}
+        batch_size: 16
     save_timestamps_separately: False
     skip_corrupted_audios: True
     slice_by_offset: True
@@ -202,6 +210,7 @@ processors:
       - offset
       - duration
       - pred_text
+      - license
 
   # Step 16: Rename prediction to text
   - _target_: sdp.processors.RenameFields
